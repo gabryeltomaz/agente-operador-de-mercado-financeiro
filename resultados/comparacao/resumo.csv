@@ -1,0 +1,3 @@
+algo,n_sementes,media,desvio_entre_sementes,min,max
+dqn,5,11.59,10.07,0.92,21.43
+a2c,5,25.16,0.93,23.58,26.05
