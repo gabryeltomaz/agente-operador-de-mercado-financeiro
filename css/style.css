@@ -75,7 +75,11 @@ select.field { appearance: none; padding-right: 1.5rem; }
 .badge { padding: .1rem .45rem; border-radius: 999px; font-size: .66rem; font-weight: 600; }
 .badge-agressivo { color: #ff8a65; background: rgba(255, 138, 101, .12); }
 .badge-moderado { color: #64b5f6; background: rgba(100, 181, 246, .12); }
-.badge-ia { color: #b388ff; background: rgba(179, 136, 255, .14); }
+.badge-dqn { color: #b388ff; background: rgba(179, 136, 255, .14); }
+.badge-a2c { color: #ffb74d; background: rgba(255, 183, 77, .13); }
+.badge-ppo { color: #4dd0e1; background: rgba(77, 208, 225, .13); }
+.rm { width: 1.5rem; height: 1.5rem; flex: none; display: grid; place-items: center; border-radius: 6px; color: #8491a3; border: 1px solid transparent; background: transparent; cursor: pointer; line-height: 1; }
+.rm:hover, .rm:focus-visible { color: #ff4545; border-color: rgba(255, 69, 69, .45); background: rgba(255, 69, 69, .08); outline: none; }
 .badge-seguro { color: var(--up); background: rgba(0, 230, 118, .12); }
 
 /* chips de seleção de bots */

@@ -58,11 +58,21 @@
       fracBuy: 0.25, fracSell: 1, thr: 0.02, impulse: 0, stop: 0.04,
       desc: 'Posições pequenas, só age em sinais claros e corta perdas cedo.',
     },
-    ia: {
-      label: 'IA (DQN)',
-      desc: 'Rede neural treinada por reforço (DQN). Lê o histórico de preço e a própria conta e escolhe a exposição: 0%, 50% ou 100%.',
+    dqn: {
+      label: 'DQN',
+      desc: 'Rede neural treinada por reforço (DQN): aprende uma nota para cada ação e escolhe a maior. Lê o histórico de preço e a própria conta e define a exposição: 0%, 50% ou 100%.',
+    },
+    a2c: {
+      label: 'A2C',
+      desc: 'Rede neural ator-crítico (A2C): o ator aprende a probabilidade de cada ação, ajudado por um crítico que estima quão boa é a situação. Exposição: 0%, 50% ou 100%.',
+    },
+    ppo: {
+      label: 'PPO (3 ações)',
+      desc: 'Rede neural PPO: como o A2C, mas com um freio que limita o quanto a política muda a cada atualização. Versão de 3 ações: 0%, 50% ou 100%.',
     },
   };
+  const AGENTES_IA = ['dqn', 'a2c', 'ppo'];
+  const ehIA = (perfil) => AGENTES_IA.includes(perfil);
   const IA_BANDA = 0.02; // como no Python: não opera se a exposição já está a menos de 2 pontos do alvo
 
   /** Regimes escondidos (modo 'regimes'): é o padrão que a IA poderá descobrir. */
@@ -139,13 +149,19 @@
 
       if (this.mode === 'anchor') this._initAnchor(opts);
 
-      const initial = opts.initialBots || [
-        { nome: 'Alfa', perfil: 'agressivo', capital: 10000 },
-        { nome: 'Beta', perfil: 'moderado', capital: 10000 },
-        { nome: 'Gama', perfil: 'seguro', capital: 10000 },
-        { nome: 'Delta', perfil: 'agressivo', capital: 10000 },
-      ];
-      if (!opts.initialBots && global.AgenteIA && global.AgenteIA.pronto()) initial.push({ nome: 'Rede', perfil: 'ia', capital: 10000 });
+      // Começa só com os agentes de IA que têm pesos carregados (DQN, A2C, PPO). Sem nenhum, usa os bots clássicos.
+      let initial = opts.initialBots;
+      if (!initial) {
+        initial = AGENTES_IA.filter((k) => global.AgenteIA && global.AgenteIA.pronto(k))
+          .map((k) => ({ nome: PROFILES[k].label.split(' ')[0], perfil: k, capital: 10000 }));
+        if (!initial.length) {
+          initial = [
+            { nome: 'Alfa', perfil: 'agressivo', capital: 10000 },
+            { nome: 'Beta', perfil: 'moderado', capital: 10000 },
+            { nome: 'Gama', perfil: 'seguro', capital: 10000 },
+          ];
+        }
+      }
       initial.forEach((b) => this._createBot(b));
       const warm = opts.warmupDays != null ? opts.warmupDays : 120;
       for (let i = 0; i < warm; i++) this._step();
@@ -250,8 +266,8 @@
       const cap = Number(capital);
       if (!name) throw new Error('Dê um nome ao bot.');
       if (name.length > 20) throw new Error('O nome pode ter no máximo 20 caracteres.');
-      if (!PROFILES[perfil]) throw new Error('Escolha um perfil: agressivo, moderado, seguro ou IA.');
-      if (perfil === 'ia' && !(global.AgenteIA && global.AgenteIA.pronto())) throw new Error('A rede não foi carregada (falta data/agente_dqn.js).');
+      if (!PROFILES[perfil]) throw new Error('Escolha um perfil: agressivo, moderado, seguro, DQN, A2C ou PPO.');
+      if (ehIA(perfil) && !(global.AgenteIA && global.AgenteIA.pronto(perfil))) throw new Error('A rede ' + PROFILES[perfil].label + ' não foi carregada (falta data/agentes.js).');
       if (!(cap >= 100 && cap <= 10000000)) throw new Error('O capital deve estar entre R$ 100 e R$ 10.000.000.');
       const bot = this._createBot({ nome: name, perfil, capital: cap });
       this._emitUpdate([], []);
@@ -273,6 +289,14 @@
       this.bots.push(bot);
       return bot;
     }
+    /** Remove um bot ou agente. Devolve true se existia. As operações já feitas ficam no histórico geral. */
+    removeBot(botId) {
+      const i = this.bots.findIndex((x) => x.id === botId);
+      if (i < 0) return false;
+      this.bots.splice(i, 1);
+      this._emitUpdate([], []);
+      return true;
+    }
     _view(b) {
       const last = b.hist[b.hist.length - 1];
       const equity = last ? last.equity : b.capital;
@@ -289,7 +313,7 @@
     getBots() { return this.bots.map((b) => this._view(b)); }
     /** Estado do bot de IA para a tela "Rede neural": última decisão da rede e quantas vezes cada ação foi escolhida. */
     getIAState(botId) {
-      const b = this.bots.find((x) => x.id === botId && x.perfil === 'ia');
+      const b = this.bots.find((x) => x.id === botId && ehIA(x.perfil));
       return b ? { ultima: b.ultima, acoes: b.acoes.slice() } : null;
     }
     getOperations(limit = 100) { return this.ops.slice(-limit); }
@@ -380,7 +404,7 @@
 
     /** Regra do perfil. Ação inválida ou pequena demais vira "manter" (nunca dá erro). */
     _act(bot, c, out) {
-      if (bot.perfil === 'ia') return this._actIA(bot, c, out);
+      if (ehIA(bot.perfil)) return this._actIA(bot, c, out);
       const n = this.candles.length;
       if (n < 20) return; // precisa de histórico para a média de 20 dias
       const base = PROFILES[bot.perfil];
@@ -448,13 +472,13 @@
     _actIA(bot, c, out) {
       const A = global.AgenteIA;
       const n = this.candles.length;
-      if (!A || !A.pronto() || n < A.LOOKBACK + 1) return;
+      if (!A || !A.pronto(bot.perfil) || n < A.LOOKBACK + 1) return;
       const price = c.close;
       const equity = bot.cash + bot.units * price;
       const expo = (bot.units * price) / equity;
       const lucro = bot.units > 0 && bot.avgCost > 0 ? price / bot.avgCost - 1 : 0;
       const closes = this.candles.slice(n - A.LOOKBACK - 1).map((x) => x.close);
-      const d = A.decidir(closes, expo, lucro);
+      const d = A.decidir(closes, expo, lucro, bot.perfil);
       const alvo = d.alvo;
       bot.acoes[d.acao] += 1;
       bot.ultima = { dia: c.dia, data: c.data, features: d.features, notas: d.notas, acao: d.acao, alvo, expo, lucro };
@@ -463,7 +487,7 @@
       const dif = zerar ? -bot.units * price : alvo * equity - bot.units * price;
       const I = this.impact;
       const slip = (valor) => Math.min(I.half + (I.lambda * valor) / I.depth, 0.5);
-      const motivo = 'rede neural: alvo ' + Math.round(alvo * 100) + '% (era ' + Math.round(expo * 100) + '%)';
+      const motivo = PROFILES[bot.perfil].label + ': alvo ' + Math.round(alvo * 100) + '% (era ' + Math.round(expo * 100) + '%)';
       let tipo, qty, fee, px;
       if (dif > 0) {
         const spend = Math.min(bot.cash, dif);
@@ -499,6 +523,7 @@
 
   global.UdiProvider = {
     PROFILES,
+    AGENTES_IA,
     create: (opts) => new MockProvider(opts),
   };
 })(typeof window !== 'undefined' ? window : globalThis);

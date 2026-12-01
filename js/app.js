@@ -44,7 +44,7 @@
   /* ── dados ──────────────────────────────────────────────────── */
   // Âncora no dólar real, se o arquivo data/usdbrl.js foi gerado (tools/baixar_dolar.py).
   const anchorRows = Array.isArray(window.USDBRL) && window.USDBRL.length > 300 ? window.USDBRL : null;
-  // IA (DQN): se data/agente_dqn.js existe, o mercado usa a mesma força de tendência em que a rede foi treinada.
+  // IA (DQN, A2C, PPO): se data/agentes.js existe, o mercado usa a mesma força de tendência em que a rede foi treinada.
   // Dá para forçar outra com  ?tendencia=1  (1 = realista) na URL.
   const IA = window.AgenteIA && window.AgenteIA.pronto() ? window.AgenteIA : null;
   const qsTend = Number(new URLSearchParams(location.search).get('tendencia'));
@@ -61,6 +61,7 @@
     sim = window.UdiProvider.create({ seed: 7, mode: 'regimes' });
   }
   const PROFILES = window.UdiProvider.PROFILES;
+  const PROFILES_IA = window.UdiProvider.AGENTES_IA;
   const CFG = sim.getConfig();
   const ANCHORED = CFG.mode === 'anchor';
   const SPY = CFG.stepsPerYear; // passos por ano (252 dias úteis com âncora, 365 sem)
@@ -96,8 +97,6 @@
   const candleByDate = new Map(candleList.map((c) => [c.data, c]));
   let selected = new Set(sim.getBots().map((b) => { colorOf(b.id); return b.id; }));
   let view = 'equity';
-  let tab = 'log';
-  let lastOpIdRendered = sim.getOpsCount();
 
   /* ── gráfico de preço (Lightweight Charts) ─────────────────── */
   const UP = '#00E676', DOWN = '#FF4545';
@@ -262,24 +261,6 @@
     $('#kpi-ops-sub').textContent = `${today} hoje`;
   }
 
-  function renderLog() {
-    const ops = sim.getOperations(60).slice().reverse();
-    const prevId = lastOpIdRendered;
-    $('#log-list').innerHTML = ops.length ? ops.map((o) => {
-      const buy = o.tipo === 'compra';
-      return `<li class="log-item ${o.id > prevId ? 'fresh' : ''}">
-        <span class="tag ${buy ? 'buy' : 'sell'}">${buy ? 'COMPRA' : 'VENDA'}</span>
-        <div class="min-w-0 text-sm"><span class="font-medium">${esc(o.botNome)}</span>
-          <span class="text-mute">${buy ? 'comprou' : 'vendeu'}</span>
-          <span class="num">${nf2.format(o.quantidade)} UDI</span>
-          <span class="text-mute">a</span> <span class="num">${fmtBRL(o.preco)}</span>
-          <div class="text-[11px] text-mute">${esc(o.motivo)}</div></div>
-        <span class="num text-[11px] text-mute whitespace-nowrap">Dia ${o.dia + 1}</span></li>`;
-    }).join('') : '<li class="p-6 text-sm text-mute text-center">Nenhuma operação ainda. Aperte Play ou avance o tempo.</li>';
-    lastOpIdRendered = sim.getOpsCount();
-    $('#count-log').textContent = nf0.format(sim.getOpsCount());
-  }
-
   function renderTraders(bots) {
     $('#count-traders').textContent = bots.length;
     $('#traders-list').innerHTML = bots.map((b) => {
@@ -288,11 +269,12 @@
         <div class="avatar" style="background:${c}22;color:${c};border-color:${c}66">${esc(b.nome.slice(0, 2).toUpperCase())}</div>
         <div class="min-w-0 flex-1">
           <div class="flex items-center gap-2"><span class="font-medium truncate">${esc(b.nome)}</span><span class="badge badge-${b.perfil}">${esc(b.perfil_label)}</span></div>
-          <div class="num text-xs text-mute">${nf4.format(b.unidades)} UDI · ${b.operacoes} ops</div>
+          <div class="num text-xs text-mute whitespace-nowrap">${nf4.format(b.unidades)} UDI · ${b.operacoes} ops</div>
         </div>
         <div class="text-right"><div class="num text-sm">${fmtBRL(b.saldo)}</div>
-          <div class="num text-xs ${tone(b.lucro_pct)}">${fmtArrowPct(b.lucro_pct)}</div></div></li>`;
-    }).join('');
+          <div class="num text-xs ${tone(b.lucro_pct)}">${fmtArrowPct(b.lucro_pct)}</div></div>
+        <button class="rm" type="button" data-rm="${b.id}" aria-label="Remover ${esc(b.nome)}" title="Remover ${esc(b.nome)}">×</button></li>`;
+    }).join('') || '<li class="p-6 text-sm text-mute text-center">Nenhum agente ou bot. Use o botão abaixo para adicionar.</li>';
   }
 
   function renderChips(bots) {
@@ -358,7 +340,6 @@
       const bots = sim.getBots();
       renderHeader();
       renderKPIs(bots);
-      renderLog();
       renderTraders(bots);
       renderChips(bots);
       renderStatsThrottled();
@@ -409,22 +390,9 @@
     if (e.code === 'Space' && e.target === document.body) { e.preventDefault(); sim.toggle(); }
   });
 
-  /* ── abas ───────────────────────────────────────────────────── */
-  function setTab(t) {
-    tab = t;
-    $$('.tabbtn').forEach((b) => {
-      const on = b.dataset.tab === t;
-      b.classList.toggle('active', on);
-      b.setAttribute('aria-selected', String(on));
-    });
-    $('#pane-log').classList.toggle('hidden', t !== 'log');
-    $('#pane-traders').classList.toggle('hidden', t !== 'traders');
-  }
-  $$('.tabbtn').forEach((b) => b.addEventListener('click', () => setTab(b.dataset.tab)));
-
   /* ── adicionar bot ──────────────────────────────────────────── */
-  if (IA) { const bIA = $('#bot-profile-ia'); if (bIA) bIA.style.display = ''; }
-  let formProfile = 'moderado';
+  for (const k of PROFILES_IA) { const bt = $('#bot-profile-' + k); if (bt && window.AgenteIA && window.AgenteIA.pronto(k)) bt.style.display = ''; }
+  let formProfile = PROFILES_IA.find((k) => window.AgenteIA && window.AgenteIA.pronto(k)) || 'moderado';
   function describeProfile() { $('#bot-profile-desc').textContent = PROFILES[formProfile].desc; }
   describeProfile();
 
@@ -456,6 +424,18 @@
       box.textContent = err.message;
       box.classList.remove('hidden');
     }
+  });
+
+  /* ── remover agente ou bot ──────────────────────────────────── */
+  $('#traders-list').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-rm]'); if (!b) return;
+    const id = Number(b.dataset.rm);
+    const was = sim.getBots().find((x) => x.id === id);
+    if (!was || !sim.removeBot(id)) return;
+    selected.delete(id);
+    const rest = sim.getBots();
+    if (!selected.size) rest.forEach((x) => selected.add(x.id));
+    renderTraders(rest); renderChips(rest); renderStats(rest); renderKPIs(rest);
   });
 
   /* ── seleção de bots e visualização ─────────────────────────── */
@@ -491,8 +471,7 @@
   setActive($('#view-seg'), 'view', 'equity');
   setActive($('#bot-profile-seg'), 'profile', formProfile);
   const bots0 = sim.getBots();
-  renderHeader(); renderKPIs(bots0); renderLog(); renderTraders(bots0); renderChips(bots0); renderStats(bots0);
-  setTab('log');
+  renderHeader(); renderKPIs(bots0); renderTraders(bots0); renderChips(bots0); renderStats(bots0);
   if (window.RedeView) window.RedeView.init({ sim, IA: window.AgenteIA && window.AgenteIA.pronto() ? window.AgenteIA : null, setActive });
 
   window.udicoin = { sim }; // atalho para testar no console: udicoin.sim.advance(30)

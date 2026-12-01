@@ -20,7 +20,7 @@ import numpy as np
 import pandas as pd
 
 from udicoin.data.loader import Periodo, carregar_dolar, janela_ln, periodos as _periodos, sortear_inicio
-from udicoin.env.features import LOOKBACK, NOME_TRAPACA, NOMES, calcular_features
+from udicoin.env.features import CONJUNTOS, LOOKBACK, NOME_TRAPACA, NOMES, NOMES_REGIME, calcular_conjunto, calcular_features
 from udicoin.market.conta import Conta, ConfigConta
 from udicoin.market.price_model import ConfigMercado, ProcessoDePreco
 
@@ -32,6 +32,8 @@ class ConfigAmbiente:
     niveis: tuple[float, ...] = (0.0, 0.5, 1.0)
     divisao: str = "treino"  # treino | validacao | teste
     trapaceiro: bool = False  # True: a observação inclui o desvio (SÓ para teste de sanidade)
+    conjunto: str = "base"  # conjunto de entradas (ver features.CONJUNTOS); "base" = as 7 de sempre
+    oraculo_regime: bool = False  # True: a observação inclui o regime atual em one-hot (SÓ para medir o teto)
     mercado: ConfigMercado = field(default_factory=ConfigMercado)
     conta: ConfigConta = field(default_factory=ConfigConta)
 
@@ -51,7 +53,7 @@ class UdiCoinEnv:
             raise KeyError(f"divisão desconhecida: {self.cfg.divisao!r}")
         self.periodo = periodos[self.cfg.divisao]
         self.n_acoes = len(self.cfg.niveis)
-        self.nomes_obs = NOMES + ((NOME_TRAPACA,) if self.cfg.trapaceiro else ())
+        self.nomes_obs = (NOMES if self.cfg.conjunto == "base" else CONJUNTOS[self.cfg.conjunto]) + ((NOME_TRAPACA,) if self.cfg.trapaceiro else ()) + (NOMES_REGIME if self.cfg.oraculo_regime else ())
         self.dim_obs = len(self.nomes_obs)
         self._rng = np.random.default_rng()
         self._pronto = False
@@ -63,11 +65,14 @@ class UdiCoinEnv:
     # ------------------------------------------------------------------
     def _obs(self) -> np.ndarray:
         preco = self._fech[-1]
+        if self.cfg.conjunto != "base":
+            return calcular_conjunto(self.cfg.conjunto, np.array(self._fech), self.conta.exposicao(preco), self.conta.lucro_posicao(preco))
         return calcular_features(
             np.array(self._fech),
             self.conta.exposicao(preco),
             self.conta.lucro_posicao(preco),
             self._oculto.desvio if self.cfg.trapaceiro else None,
+            self._oculto.regime if self.cfg.oraculo_regime else None,
         )
 
     @property
@@ -113,9 +118,21 @@ class UdiCoinEnv:
             raise RuntimeError("chame reset() antes de step()")
         if isinstance(acao, bool) or not isinstance(acao, (int, np.integer)) or not 0 <= acao < self.n_acoes:
             raise ValueError(f"ação inválida: {acao!r} (use 0..{self.n_acoes - 1})")
+        return self._avancar(self.cfg.niveis[int(acao)], int(acao))
+
+    def step_continuo(self, alvo: float):
+        """Variante com exposição-alvo contínua em [0, 1] (usada pelo PPO). Mesma física do step()."""
+        if not self._pronto:
+            raise RuntimeError("chame reset() antes de step_continuo()")
+        alvo = float(alvo)
+        if not 0.0 <= alvo <= 1.0:
+            raise ValueError(f"exposição inválida: {alvo!r} (use 0..1)")
+        return self._avancar(alvo, alvo)
+
+    def _avancar(self, nivel: float, acao):
         preco = self._fech[-1]
         eq0 = self.conta.patrimonio(preco)
-        exe = self.conta.ajustar_para(self.cfg.niveis[int(acao)], preco)
+        exe = self.conta.ajustar_para(nivel, preco)
         tick, self._oculto = self.proc.step(exe.fluxo)  # a ordem de hoje move o preço de amanhã
         self._fech.append(tick.fechamento)
         self.conta.passar_dia()  # o caixa parado perde valor (se custo_caixa > 0)
@@ -125,4 +142,4 @@ class UdiCoinEnv:
         if truncado:
             self._pronto = False
         recompensa = math.log(eq1 / eq0)
-        return self._obs(), recompensa, False, truncado, self._info(int(acao), exe)
+        return self._obs(), recompensa, False, truncado, self._info(acao, exe)

@@ -1,5 +1,5 @@
 /**
- * Tela "Rede neural": mostra a rede do bot de IA (DQN) sendo ativada ao vivo, a cada dia simulado.
+ * Tela "Rede neural": mostra a rede de um agente de IA (DQN, A2C ou PPO) sendo ativada ao vivo, a cada dia simulado.
  *
  * O que é "ao vivo" aqui: a cada dia a rede recebe 7 números e calcula 3 notas. A tela mostra o caminho
  * da informação: qual entrada pesa, quais neurônios acendem e qual nota vence. Os PESOS estão congelados
@@ -43,8 +43,8 @@
       <div class="panel p-4">
         <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
           <div>
-            <h2 class="text-base font-semibold">Rede neural <span class="text-mute font-normal">· DQN</span></h2>
-            <p class="text-xs text-mute mt-0.5">O caminho da informação, dia a dia: 7 entradas → 2 camadas ocultas → 3 notas (uma por ação).</p>
+            <h2 class="text-base font-semibold">Rede neural <span id="rn-alg" class="text-mute font-normal">· DQN</span></h2>
+            <p class="text-xs text-mute mt-0.5">O caminho da informação, dia a dia: 7 entradas → 2 camadas ocultas → 3 saídas (uma por ação).</p>
           </div>
           <div class="ml-auto flex flex-wrap items-center gap-2">
             <select id="rn-bot" class="field !w-40 !h-8" aria-label="Bot de IA"></select>
@@ -74,9 +74,9 @@
           <p id="rn-decisao" class="text-sm mt-1 text-mute">—</p>
           <div class="text-xs text-mute mt-4 mb-1 uppercase tracking-wider">O que a rede viu (entradas)</div>
           <div id="rn-feat" class="space-y-1.5"></div>
-          <div class="text-xs text-mute mt-4 mb-1 uppercase tracking-wider">Notas das ações (valor Q)</div>
+          <div id="rn-notas-tit" class="text-xs text-mute mt-4 mb-1 uppercase tracking-wider">Notas das ações (valor Q)</div>
           <div id="rn-notas" class="space-y-1.5"></div>
-          <p class="text-[11px] text-mute mt-3">A nota Q estima o retorno futuro (já descontado) de cada ação. A rede escolhe a maior.</p>
+          <p id="rn-notas-expl" class="text-[11px] text-mute mt-3">A nota Q estima o retorno futuro (já descontado) de cada ação. A rede escolhe a maior.</p>
         </div>
 
         <div class="panel p-4 min-w-0">
@@ -112,12 +112,34 @@
         <span class="text-ink font-medium">Como ler esta tela.</span>
         Aqui a rede está <b>em uso</b>: os pesos estão fixos desde o treino (feito no Python, em simulação). O que se move ao vivo é a ativação dos
         neurônios, que muda a cada dia conforme o preço e a conta do bot. O aprendizado em si aparece na curva acima. Rede pequena (milhares de pesos),
-        treinada num mercado com tendências reforçadas: ela mostra a ideia do DQN, não uma previsão do mercado real.
+        treinada num mercado com tendências reforçadas: ela mostra a ideia do algoritmo, não uma previsão do mercado real.
       </div>`;
   }
 
   /* ── dados ──────────────────────────────────────────────────── */
-  function botsIA() { return S.sim.getBots().filter((b) => b.perfil === 'ia'); }
+  function botsIA() { return S.sim.getBots().filter((b) => global.UdiProvider.AGENTES_IA.includes(b.perfil)); }
+  /** Qual algoritmo (dqn, a2c, ppo) é o bot selecionado. */
+  function ag() {
+    const b = S.sim.getBots().find((x) => x.id === S.botId);
+    return b ? b.perfil : S.IA.ids()[0];
+  }
+  const ROTULO_ALG = { dqn: 'DQN', a2c: 'A2C', ppo: 'PPO' };
+  /** Ajusta títulos e explicações ao algoritmo escolhido; refaz curva, mapa de pesos e textos de arquitetura/treino. */
+  function trocarAgente() {
+    const k = ag();
+    $('#rn-alg').textContent = '· ' + (ROTULO_ALG[k] || k.toUpperCase());
+    if (k === 'dqn') {
+      $('#rn-notas-tit').textContent = 'Notas das ações (valor Q)';
+      $('#rn-notas-expl').textContent = 'A nota Q estima o retorno futuro (já descontado) de cada ação. A rede escolhe a maior.';
+    } else {
+      $('#rn-notas-tit').textContent = 'Preferência do ator por cada ação';
+      $('#rn-notas-expl').textContent = 'No ' + ROTULO_ALG[k] + ' a saída é a preferência do ator por cada ação (vira probabilidade no treino). No uso, a rede escolhe a de maior valor. O crítico, uma segunda rede, só existe no treino.';
+    }
+    textosEstaticos(); S.estatico = true;
+    if (S.chart) { S.chart.destroy(); S.chart = null; }
+    desenharCurva();
+    desenharHeat();
+  }
 
   function popularSelect() {
     const sel = $('#rn-bot');
@@ -139,7 +161,7 @@
     if (!st.ultima) { S.ultima = null; S.target = null; return; }
     if (S.ultima && S.ultima.dia === st.ultima.dia && S.target) return; // nada novo
     S.ultima = st.ultima;
-    S.target = S.IA.ativacoes(st.ultima.features);
+    S.target = S.IA.ativacoes(st.ultima.features, ag());
     if (!S.disp) S.disp = S.target.map((l) => l.slice());
     S.dirty = true;
   }
@@ -160,7 +182,7 @@
     const padL = narrow ? 88 : 112, padR = narrow ? 70 : 168, top = 34, bot = 22;
     const usable = W - padL - padR;
     const xs = [0, 1, 2, 3].map((i) => padL + (usable * i) / 3);
-    const tam = S.IA.info().tamanhos;
+    const tam = S.IA.info(ag()).tamanhos;
     const ys = tam.map((n, l) => {
       const arr = [];
       if (l === 0 || l === tam.length - 1) {
@@ -186,13 +208,13 @@
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, W, H);
     const { xs, ys, tam, narrow } = layout(W, H);
-    const camadas = S.IA.pesos().camadas;
-    const nomesAcao = S.IA.pesos().niveis.map((n) => (n === 0 ? 'Fora' : n === 1 ? 'Tudo' : 'Meio'));
+    const camadas = S.IA.pesos(ag()).camadas;
+    const nomesAcao = S.IA.pesos(ag()).niveis.map((n) => (n === 0 ? 'Fora' : n === 1 ? 'Tudo' : 'Meio'));
 
     ctx.font = '600 11px Inter, system-ui, sans-serif';
     ctx.textBaseline = 'middle';
     const titulos = narrow ? ['Entrada', 'Oculta 1', 'Oculta 2', 'Saída']
-      : ['Entrada (' + tam[0] + ')', 'Oculta 1 (' + tam[1] + ')', 'Oculta 2 (' + tam[2] + ')', 'Saída (' + tam[3] + ' notas)'];
+      : ['Entrada (' + tam[0] + ')', 'Oculta 1 (' + tam[1] + ')', 'Oculta 2 (' + tam[2] + ')', 'Saída (' + tam[3] + (ag() === 'dqn' ? ' notas)' : ' preferências)')];
     if (narrow) ctx.font = '600 10px Inter, system-ui, sans-serif';
     ctx.fillStyle = '#8491a3'; ctx.textAlign = 'center';
     titulos.forEach((t, l) => ctx.fillText(t, xs[l], 14));
@@ -257,9 +279,9 @@
           ctx.beginPath(); ctx.arc(x, y, narrow ? 13 : 17, 0, 6.2832); ctx.fill(); ctx.stroke();
           ctx.restore();
           ctx.textAlign = 'left'; ctx.fillStyle = escolhido ? '#ffffff' : '#c9d1d9'; ctx.font = '600 12px Inter, system-ui, sans-serif';
-          ctx.fillText(narrow ? nomesAcao[i] : nomesAcao[i] + ' (' + Math.round(S.IA.pesos().niveis[i] * 100) + '%)', x + (narrow ? 22 : 26), y - 7);
+          ctx.fillText(narrow ? nomesAcao[i] : nomesAcao[i] + ' (' + Math.round(S.IA.pesos(ag()).niveis[i] * 100) + '%)', x + (narrow ? 22 : 26), y - 7);
           ctx.fillStyle = '#8491a3'; ctx.font = '11px JetBrains Mono, monospace';
-          ctx.fillText((narrow ? '' : 'Q = ') + f3.format(v), x + (narrow ? 22 : 26), y + 8);
+          ctx.fillText((narrow ? '' : (ag() === 'dqn' ? 'Q = ' : 'pref. = ')) + f3.format(v), x + (narrow ? 22 : 26), y + 8);
         } else { // ocultas: brilho = ativação
           const t = clamp(v / mx, 0, 1);
           if (v <= 0) {
@@ -288,7 +310,7 @@
 
   function atualizarTextos() {
     const u = S.ultima;
-    const niveis = S.IA.pesos().niveis;
+    const niveis = S.IA.pesos(ag()).niveis;
     const nomesAcao = niveis.map((n) => (n === 0 ? 'Fora' : n === 1 ? 'Tudo' : 'Meio') + ' (' + Math.round(n * 100) + '%)');
     if (!u) {
       $('#rn-decisao').textContent = 'Ainda sem decisão: a rede precisa de 21 dias de histórico.';
@@ -329,7 +351,7 @@
   }
 
   function textosEstaticos() {
-    const info = S.IA.info(), P = S.IA.pesos(), T = P.treino || {};
+    const info = S.IA.info(ag()), P = S.IA.pesos(ag()), T = P.treino || {};
     const t = info.tamanhos;
     $('#rn-arq').innerHTML = `
       <div class="num text-ink">${t[0]} → ${t[1]} → ${t[2]} → ${t[3]}</div>
@@ -349,11 +371,11 @@
   }
 
   function desenharCurva() {
-    const curva = (S.IA.pesos().curva || []);
+    const curva = (S.IA.pesos(ag()).curva || []);
     const msg = $('#rn-curva-msg');
     if (!curva.length || !global.Chart) {
       msg.classList.remove('hidden');
-      msg.textContent = 'Sem curva de treino nos dados exportados. Rode o treino longo e exporte de novo (python -m udicoin.agente.exportar_dqn).';
+      msg.textContent = 'Sem curva de treino nos dados exportados. Rode o treino e exporte de novo (python -m udicoin.agente.exportar_agentes).';
       return;
     }
     if (S.chart) return;
@@ -385,7 +407,7 @@
     cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
     const ctx = cv.getContext('2d');
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    const Wm = S.IA.pesos().camadas[0].W; // [neurônio][entrada]
+    const Wm = S.IA.pesos(ag()).camadas[0].W; // [neurônio][entrada]
     const n = Wm.length, k = Wm[0].length;
     let mx = 1e-9;
     Wm.forEach((r) => r.forEach((v) => { if (Math.abs(v) > mx) mx = Math.abs(v); }));
@@ -421,23 +443,25 @@
 
   /* ── navegação ──────────────────────────────────────────────── */
   function mostrar(nome) {
-    const rede = nome === 'rede';
-    $('#view-dash').classList.toggle('hidden', rede);
+    const rede = nome === 'rede', res = nome === 'resultados', dash = !rede && !res;
+    $('#view-dash').classList.toggle('hidden', !dash);
     $('#view-rede').classList.toggle('hidden', !rede);
-    ['#nav-dash', '#m-nav-dash'].forEach((s) => { const e = $(s); if (e) { e.classList.toggle('active', !rede); if (s === '#nav-dash') e.toggleAttribute('aria-current', !rede); } });
+    const vr = $('#view-resultados'); if (vr) vr.classList.toggle('hidden', !res);
+    ['#nav-dash', '#m-nav-dash'].forEach((s) => { const e = $(s); if (e) { e.classList.toggle('active', dash); if (s === '#nav-dash') e.toggleAttribute('aria-current', dash); } });
     ['#nav-rede', '#m-nav-rede'].forEach((s) => { const e = $(s); if (e) e.classList.toggle('active', rede); });
+    ['#nav-res', '#m-nav-res'].forEach((s) => { const e = $(s); if (e) e.classList.toggle('active', res); });
+    if (res && global.ResultadosView) global.ResultadosView.mostrar();
     S.visible = rede;
     if (rede) {
       if (!S.IA) { mostrarAviso(); return; }
       popularSelect();
       S.ultima = null; S.target = null; // força reler o estado atual
       lerEstado();
-      if (!S.estatico) { textosEstaticos(); S.estatico = true; }
-      desenharCurva();
+      trocarAgente();
       S.dirty = true;
       if (!S.raf) S.raf = global.requestAnimationFrame(() => { desenharHeat(); frame(); });
       sincronizarControles();
-    } else if (global.location.hash === '#rede') {
+    } else if (global.location.hash === '#rede' || global.location.hash === '#resultados') {
       global.history.replaceState(null, '', global.location.pathname + global.location.search);
     }
   }
@@ -445,7 +469,7 @@
   function mostrarAviso() {
     const el = $('#rn-aviso');
     el.classList.remove('hidden');
-    el.innerHTML = 'A rede ainda não foi carregada. Gere o arquivo com <code class="num">python -m udicoin.agente.exportar_dqn --nivel 5</code> e recarregue a página.';
+    el.innerHTML = 'A rede ainda não foi carregada. Gere o arquivo com <code class="num">python -m udicoin.agente.exportar_agentes</code> e recarregue a página.';
     $('#rn-canvas').style.display = 'none';
   }
 
@@ -462,13 +486,15 @@
       const b = e.target.closest('button'); if (!b) return;
       S.sim.setSpeed(Number(b.dataset.speed)); sincronizarControles();
     });
-    $('#rn-bot').addEventListener('change', () => { S.botId = Number($('#rn-bot').value); S.ultima = null; S.target = null; S.disp = null; lerEstado(); S.dirty = true; });
+    $('#rn-bot').addEventListener('change', () => { S.botId = Number($('#rn-bot').value); S.ultima = null; S.target = null; S.disp = null; trocarAgente(); lerEstado(); S.dirty = true; });
     S.sim.on('state', () => { if (S.visible) sincronizarControles(); });
     global.addEventListener('resize', () => { if (S.visible) { S.dirty = true; desenharHeat(); } });
     $('#nav-dash').addEventListener('click', (e) => { e.preventDefault(); mostrar('dash'); });
     $('#nav-rede').addEventListener('click', (e) => { e.preventDefault(); mostrar('rede'); });
     $('#m-nav-dash').addEventListener('click', () => mostrar('dash'));
     $('#m-nav-rede').addEventListener('click', () => mostrar('rede'));
+    $('#nav-res').addEventListener('click', (e) => { e.preventDefault(); mostrar('resultados'); });
+    $('#m-nav-res').addEventListener('click', () => mostrar('resultados'));
   }
 
   function init({ sim, IA, setActive }) {
@@ -479,6 +505,7 @@
     S.inited = true;
     sim.on('update', onUpdate);
     if (global.location.hash === '#rede') mostrar('rede');
+    else if (global.location.hash === '#resultados') mostrar('resultados');
   }
 
   global.RedeView = { init, mostrar };
